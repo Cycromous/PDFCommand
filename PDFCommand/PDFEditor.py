@@ -843,7 +843,8 @@ class EditorFrame(tk.Frame):
             self.root.after(0, self._on_save_success)
 
         except Exception as e:
-            self.root.after(0, lambda: self._on_save_failure(str(e)))
+            error_msg = str(e)
+            self.root.after(0, self._on_save_failure, error_msg)
 
     def _on_save_success(self):
         self.lbl_save_status.config(text="All changes saved", fg="#059669")
