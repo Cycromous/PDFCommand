@@ -810,8 +810,7 @@ class EditorFrame(tk.Frame):
                 for sid, sdata in page_shapes.items():
                     box = sdata["orig_box"]
                     rect = fitz.Rect(box[0], box[1], box[2], box[3])
-                    hex_c = sdata.get("color", "#FFFFFF").lstrip("#")
-                    rgb = tuple(int(hex_c[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+                    rgb = self.hex_to_rgb(sdata.get("color", "#FFFFFF"))
                     stype = sdata.get("shape_type", "rectangle")
                     if stype == "oval":
                         page.draw_oval(rect, color=rgb, fill=rgb)
@@ -829,8 +828,7 @@ class EditorFrame(tk.Frame):
                 for tid, tdata in page_texts.items():
                     pos = tdata["orig_pos"]
                     size = tdata.get("size", 14)
-                    hex_c = tdata.get("color", "#000000").lstrip("#")
-                    rgb = tuple(int(hex_c[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+                    rgb = self.hex_to_rgb(tdata.get("color", "#000000"))
                     point = fitz.Point(pos[0], pos[1] + size)
                     page.insert_text(point, tdata["text"], fontsize=size, color=rgb)
 
@@ -856,6 +854,10 @@ class EditorFrame(tk.Frame):
         self.lbl_save_status.config(text="Save failed!", fg="#DC2626")
         messagebox.showerror("Autosave Failed", f"Could not auto-save to file:\n\n{error_msg}")
 
+    def hex_to_rgb(self, hex_color):
+        hex_c = hex_color.lstrip("#")
+        return tuple(int(hex_c[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+
     def save_as_pdf(self):
         if not self.pdf_doc:
             return
@@ -878,8 +880,7 @@ class EditorFrame(tk.Frame):
                 for sid, sdata in page_shapes.items():
                     box = sdata["orig_box"]
                     rect = fitz.Rect(box[0], box[1], box[2], box[3])
-                    hex_c = sdata.get("color", "#FFFFFF").lstrip("#")
-                    rgb = tuple(int(hex_c[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+                    rgb = self.hex_to_rgb(sdata.get("color", "#FFFFFF"))
                     stype = sdata.get("shape_type", "rectangle")
                     if stype == "oval":
                         page.draw_oval(rect, color=rgb, fill=rgb)
@@ -897,8 +898,7 @@ class EditorFrame(tk.Frame):
                 for tid, tdata in page_texts.items():
                     pos = tdata["orig_pos"]
                     size = tdata.get("size", 14)
-                    hex_c = tdata.get("color", "#000000").lstrip("#")
-                    rgb = tuple(int(hex_c[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+                    rgb = self.hex_to_rgb(tdata.get("color", "#000000"))
                     point = fitz.Point(pos[0], pos[1] + size)
                     page.insert_text(point, tdata["text"], fontsize=size, color=rgb)
 
