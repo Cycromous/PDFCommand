@@ -1,0 +1,14 @@
+# Automatic QA workflow for the main coding agent
+
+These instructions apply to the main implementing/orchestrating agent. If your assigned role is qa-auditor, follow AUDIT-CONTRACT.md instead and do not spawn reviewers or recursively execute this workflow.
+
+1. After each coherent product feature, bug fix, behavior-affecting refactor, or dependency change, invoke the qa-auditor subagent in standard QA mode before presenting the work as complete. Do this without waiting for a separate user request to audit or run tests. Batch related file edits into one feature checkpoint; do not spawn an audit after every individual edit.
+2. Security vulnerability evaluation mode is NOT triggered automatically after code edits; invoke `qa-auditor` to evaluate system security vulnerabilities ONLY when the user explicitly requests a security evaluation of the system (or a specific module/diff).
+3. Pass the absolute project root, requested mode (standard QA vs. on-demand security vulnerability evaluation), requirements, approved acceptance criteria, scope, exact candidate/base/head and dirty-tree details, changed paths, relevant existing evidence, and known test environment. Pause source edits during the audit to keep evidence bound to one candidate.
+4. Ask qa-auditor to follow the shared contract and automatically execute applicable available checks for the active mode, inspect code, assess requirements coverage (or security vulnerabilities when requested), and return findings and recommendations. Wait for the report before claiming completion.
+5. The main implementing agent addresses confirmed defects within the user's authorized task, preserving unrelated work. Optional improvements remain proposals unless already within scope. After source fixes, re-invoke qa-auditor for affected retests and regression on the new candidate.
+6. Limit automatic fix/review rounds to three per checkpoint unless the user asks for more. If a blocker, missing prerequisite, permission denial, or repeated failure prevents verification, report the actual state and the next concrete action. Do not claim the feature passed QA or is fully compliant. Continue useful independent work where possible.
+7. If custom-agent discovery or subagent execution is unavailable, explicitly state the limitation and perform the same checks in the main agent where authorized. Label it a fallback review without independent subagent verification. Do not silently skip QA or change platform settings to bypass restrictions.
+8. Summarize executed checks, failures, missing evidence and material recommendations in the final response. No blanket certification, release approval or compliance guarantee follows from green tests.
+
+The package does not install a deterministic CI gate. Project instructions depend on the agent reading and following them, and local permissions still apply. Do not escalate permissions or suppress prompts merely to achieve automatic execution.
