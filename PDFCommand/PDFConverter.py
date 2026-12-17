@@ -4,6 +4,14 @@ from tkinter import filedialog, messagebox
 
 import fitz  # PyMuPDF
 
+from security_helpers import (
+    MAX_IMAGE_BYTES,
+    atomic_write_bytes,
+    is_unc_or_device_path,
+    resolve_non_clobber_path,
+    validate_docx_archive,
+    validate_local_file_path,
+)
 from theme import BG_GRAY, MINT_GREEN, TEXT_COLOR, WHITE
 
 try:
@@ -25,8 +33,6 @@ class ConverterFrame(tk.Frame):
     def go_to(self, frame_name):
         self.controller.show_frame(frame_name)
 
-    def go_to(self, frame_name):
-        self.controller.show_frame(frame_name)
     def setup_gui(self):
         # Sidebar setup
         sidebar = tk.Frame(self, bg="#1E293B", width=230)
@@ -129,29 +135,46 @@ class ConverterFrame(tk.Frame):
         save_dir = filedialog.askdirectory(title="Select Destination Folder")
         if not save_dir:
             return
+        if is_unc_or_device_path(save_dir):
+            messagebox.showerror(
+                "Invalid Destination",
+                "Network (UNC) destination folders are not allowed in offline mode.",
+            )
+            return
 
         self.lbl_status.config(text="Converting... Please wait.", fg="#D97706")
         self.update_idletasks()
 
         success_count = 0
+        reserved_outputs = set()
 
         for file_path in self.files_to_convert:
             filename = os.path.basename(file_path)
             base_name, ext = os.path.splitext(filename)
             ext = ext.lower()
-            output_path = os.path.join(save_dir, f"{base_name}.pdf")
+            output_path = resolve_non_clobber_path(
+                save_dir,
+                base_name,
+                ext=".pdf",
+                reserved=reserved_outputs,
+            )
 
             try:
                 if ext == ".docx":
-                    convert_docx(file_path, output_path)
+                    safe_docx = validate_docx_archive(file_path)
+                    convert_docx(safe_docx, output_path)
+                    reserved_outputs.add(output_path)
                     success_count += 1
                 elif ext in [".png", ".jpg", ".jpeg", ".bmp"]:
-                    doc = fitz.open(file_path)
-                    pdf_bytes = doc.convert_to_pdf()
-                    img_pdf = fitz.open("pdf", pdf_bytes)
-                    img_pdf.save(output_path)
-                    img_pdf.close()
-                    doc.close()
+                    safe_img = validate_local_file_path(
+                        file_path,
+                        allowed_extensions={".png", ".jpg", ".jpeg", ".bmp"},
+                        max_bytes=MAX_IMAGE_BYTES,
+                    )
+                    with fitz.open(safe_img) as doc:
+                        pdf_bytes = doc.convert_to_pdf()
+                    atomic_write_bytes(output_path, pdf_bytes)
+                    reserved_outputs.add(output_path)
                     success_count += 1
             except Exception as e:
                 messagebox.showerror("Conversion Error", f"Failed to convert {filename}:\n{e}")

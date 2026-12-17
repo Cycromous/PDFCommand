@@ -2,15 +2,8 @@
 ; SEE THE DOCUMENTATION FOR DETAILS ON CREATING INNO SETUP SCRIPT FILES!
 ; Non-commercial use only
 
-#define MyAppName "PDFCommand"
 #define MyAppName "PDF Commander"
 #define MyAppVersion "1.0"
-#define MyAppPublisher "N/A"
-#define MyAppURL "N/A"
-#define MyAppExeName "PDFCommand.exe"
-#define MyAppAssocName MyAppName + " File"
-#define MyAppAssocExt ".myp"
-#define MyAppAssocKey StringChange(MyAppAssocName, " ", "") + MyAppAssocExt
 #define MyAppPublisher "PDF Commander"
 #define MyAppURL "https://github.com/Cycromous/PDFCommand"
 #define MyAppExeName "PDFCommander.exe"
@@ -42,8 +35,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 ChangesAssociations=yes
 DisableProgramGroupPage=yes
-; Uncomment the following line to run in non administrative install mode (install for current user only).
-;PrivilegesRequired=lowest
+; Per-user install by default (least privilege); admins may still opt into all-users via dialog
+PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=Output
 OutputBaseFilename=PDFCommand-Setup

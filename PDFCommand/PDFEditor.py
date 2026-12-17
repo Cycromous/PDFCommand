@@ -1,10 +1,18 @@
 import base64
+import copy
 import threading
 import tkinter as tk
 from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 
 import fitz  # PyMuPDF
 
+from security_helpers import (
+    MAX_IMAGE_BYTES,
+    MAX_PDF_BYTES,
+    atomic_write_bytes,
+    compute_safe_render_scale,
+    validate_local_file_path,
+)
 from theme import BG_GRAY, TEXT_COLOR, MINT_GREEN, WHITE
 from ui_helpers import create_rounded_button
 
@@ -37,6 +45,9 @@ class EditorFrame(tk.Frame):
         self.start_y = 0
         self.selected_image = None
         self._save_timer = None
+        self._save_lock = threading.Lock()
+        self._active_save_thread = None
+        self._next_item_id = 0
 
         self.font_size = tk.IntVar(value=14)
 
@@ -300,12 +311,49 @@ class EditorFrame(tk.Frame):
         if filepath:
             self.load_specific_pdf(filepath)
 
-    def load_specific_pdf(self, filepath, start_page=0):
-        self.current_filepath = filepath
-        with open(filepath, "rb") as f:
-            self.pdf_bytes = f.read()
+    def _allocate_item_id(self, prefix, page_num):
+        self._next_item_id += 1
+        return f"{prefix}_{self._next_item_id}_{page_num}"
 
-        self.pdf_doc = fitz.open("pdf", self.pdf_bytes)
+    def load_specific_pdf(self, filepath, start_page=0):
+        try:
+            safe_path = validate_local_file_path(
+                filepath,
+                allowed_extensions={".pdf"},
+                max_bytes=MAX_PDF_BYTES,
+            )
+            with open(safe_path, "rb") as f:
+                raw_bytes = f.read()
+
+            new_doc = fitz.open("pdf", raw_bytes)
+            if new_doc.needs_pass:
+                new_doc.close()
+                messagebox.showerror(
+                    "Encrypted PDF",
+                    "This PDF is password-protected and cannot be edited directly.",
+                )
+                return
+            if len(new_doc) == 0:
+                new_doc.close()
+                messagebox.showerror("Empty PDF", "This PDF has no pages to edit.")
+                return
+        except Exception as e:
+            messagebox.showerror("Open PDF Error", f"Could not open PDF:\n\n{e}")
+            return
+
+        if self._save_timer:
+            self.root.after_cancel(self._save_timer)
+            self._save_timer = None
+
+        if self.pdf_doc is not None:
+            try:
+                self.pdf_doc.close()
+            except Exception:
+                pass
+
+        self.current_filepath = safe_path
+        self.pdf_bytes = raw_bytes
+        self.pdf_doc = new_doc
         self.total_pages = len(self.pdf_doc)
         self.current_page_num = min(start_page, max(0, self.total_pages - 1))
 
@@ -358,7 +406,11 @@ class EditorFrame(tk.Frame):
         if canvas_height <= 1:
             canvas_height = self.root.winfo_screenheight() - 150
 
-        self.scale = (canvas_height * 0.95) / page.rect.height
+        self.scale = compute_safe_render_scale(
+            page.rect.width,
+            page.rect.height,
+            canvas_height * 0.95,
+        )
         mat = fitz.Matrix(self.scale, self.scale)
         pix = page.get_pixmap(matrix=mat)
 
@@ -406,13 +458,11 @@ class EditorFrame(tk.Frame):
             scale_h = int(b_h * self.scale)
 
             raw_bytes = base64.b64decode(data["png_bytes"])
-            img_doc = fitz.open("png", raw_bytes)
-            pix_img = img_doc[0].get_pixmap()
-
-            sx = scale_w / pix_img.width if pix_img.width > 0 else 1
-            sy = scale_h / pix_img.height if pix_img.height > 0 else 1
-            scaled_pix = img_doc[0].get_pixmap(matrix=fitz.Matrix(sx, sy))
-            img_doc.close()
+            with fitz.open("png", raw_bytes) as img_doc:
+                pix_img = img_doc[0].get_pixmap()
+                sx = scale_w / pix_img.width if pix_img.width > 0 else 1
+                sy = scale_h / pix_img.height if pix_img.height > 0 else 1
+                scaled_pix = img_doc[0].get_pixmap(matrix=fitz.Matrix(sx, sy))
 
             tk_img = tk.PhotoImage(data=scaled_pix.tobytes("ppm"))
             self.tk_images[item_id] = tk_img
@@ -443,37 +493,47 @@ class EditorFrame(tk.Frame):
         if not filepath:
             return
 
-        img_doc = fitz.open(filepath)
-        pix = img_doc[0].get_pixmap()
-        img_doc.close()
+        try:
+            safe_path = validate_local_file_path(
+                filepath,
+                allowed_extensions={".png", ".jpg", ".jpeg", ".bmp"},
+                max_bytes=MAX_IMAGE_BYTES,
+            )
+            with fitz.open(safe_path) as img_doc:
+                if len(img_doc) == 0:
+                    raise ValueError("Image file contains no renderable frames.")
+                img_page = img_doc[0]
+                orig_w = img_page.rect.width
+                orig_h = img_page.rect.height
+                if orig_w <= 0 or orig_h <= 0:
+                    raise ValueError("Image has invalid zero dimensions.")
 
-        orig_w = pix.width
-        orig_h = pix.height
-        max_dim = 200
-        if orig_w > max_dim or orig_h > max_dim:
-            if orig_w > orig_h:
-                new_w = max_dim
-                new_h = int(orig_h * (max_dim / orig_w))
-            else:
-                new_h = max_dim
-                new_w = int(orig_w * (max_dim / orig_h))
-        else:
-            new_w, new_h = orig_w, orig_h
+                max_dim = 200
+                if orig_w > max_dim or orig_h > max_dim:
+                    if orig_w > orig_h:
+                        new_w = max_dim
+                        new_h = max(1, int(orig_h * (max_dim / orig_w)))
+                    else:
+                        new_h = max_dim
+                        new_w = max(1, int(orig_w * (max_dim / orig_h)))
+                else:
+                    new_w, new_h = max(1, int(orig_w)), max(1, int(orig_h))
 
-        sx = new_w / orig_w
-        sy = new_h / orig_h
-        img_doc2 = fitz.open(filepath)
-        scaled_pix = img_doc2[0].get_pixmap(matrix=fitz.Matrix(sx, sy))
-        img_doc2.close()
+                sx = new_w / orig_w
+                sy = new_h / orig_h
+                scaled_pix = img_page.get_pixmap(matrix=fitz.Matrix(sx, sy))
+                png_bytes = scaled_pix.tobytes("png")
+        except Exception as e:
+            messagebox.showerror("Insert Image Error", f"Could not load image:\n\n{e}")
+            return
 
-        png_bytes = scaled_pix.tobytes("png")
         b64_str = base64.b64encode(png_bytes).decode("ascii")
 
         page = self.pdf_doc[self.current_page_num]
         insert_x = (page.rect.width - new_w) / 2
         insert_y = (page.rect.height - new_h) / 2
 
-        item_id = f"img_{len(self.master_image_items.get(self.current_page_num, {}))}_{self.current_page_num}"
+        item_id = self._allocate_item_id("img", self.current_page_num)
         self.master_image_items[self.current_page_num][item_id] = {
             "png_bytes": b64_str,
             "orig_box": [insert_x, insert_y, insert_x + new_w, insert_y + new_h],
@@ -581,7 +641,7 @@ class EditorFrame(tk.Frame):
             if 0 <= orig_x <= page.rect.width and 0 <= orig_y <= page.rect.height:
                 user_text = simpledialog.askstring("Add Text", "Enter text to add:")
                 if user_text:
-                    item_id = f"txt_{len(self.master_text_items.get(self.current_page_num, {}))}_{self.current_page_num}"
+                    item_id = self._allocate_item_id("txt", self.current_page_num)
                     self.master_text_items[self.current_page_num][item_id] = {
                         "text": user_text,
                         "orig_pos": (orig_x, orig_y),
@@ -690,7 +750,7 @@ class EditorFrame(tk.Frame):
                 orig_x2 = (x2 - self.x_offset) / self.scale
                 orig_y2 = (y2 - self.y_offset) / self.scale
 
-                item_id = f"shape_{len(self.master_shape_items.get(self.current_page_num, {}))}_{self.current_page_num}"
+                item_id = self._allocate_item_id("shape", self.current_page_num)
                 self.master_shape_items[self.current_page_num][item_id] = {
                     "orig_box": [orig_x1, orig_y1, orig_x2, orig_y2],
                     "color": self.shape_color,
@@ -795,19 +855,52 @@ class EditorFrame(tk.Frame):
         self._save_timer = self.root.after(1000, self.save_in_background)
 
     def save_in_background(self):
+        if not self.current_filepath or self.pdf_bytes is None:
+            return
+        self._save_timer = None
         self.lbl_save_status.config(text="Saving...", fg="#D97706")
-        thread = threading.Thread(target=self._apply_and_save, daemon=True)
+
+        # Capture immutable deep snapshots on the Tk main thread
+        target_path = self.current_filepath
+        pdf_bytes_snapshot = bytes(self.pdf_bytes)
+        shapes_snapshot = copy.deepcopy(self.master_shape_items)
+        images_snapshot = copy.deepcopy(self.master_image_items)
+        texts_snapshot = copy.deepcopy(self.master_text_items)
+
+        thread = threading.Thread(
+            target=self._apply_and_save,
+            args=(target_path, pdf_bytes_snapshot, shapes_snapshot, images_snapshot, texts_snapshot),
+            daemon=False,
+        )
+        self._active_save_thread = thread
         thread.start()
 
-    def _apply_and_save(self):
-        try:
-            doc = fitz.open("pdf", self.pdf_bytes)
+    def flush_pending_saves(self, timeout=5.0):
+        """Wait for any scheduled or in-flight autosave before closing."""
+        if self._save_timer:
+            try:
+                self.root.after_cancel(self._save_timer)
+            except Exception:
+                pass
+            self._save_timer = None
+            if self.current_filepath and self.pdf_bytes is not None:
+                self._apply_and_save(
+                    self.current_filepath,
+                    bytes(self.pdf_bytes),
+                    copy.deepcopy(self.master_shape_items),
+                    copy.deepcopy(self.master_image_items),
+                    copy.deepcopy(self.master_text_items),
+                    notify_ui=False,
+                )
+        if self._active_save_thread and self._active_save_thread.is_alive():
+            self._active_save_thread.join(timeout=timeout)
 
+    def _render_edits_to_bytes(self, pdf_bytes, shapes_map, images_map, texts_map):
+        with fitz.open("pdf", pdf_bytes) as doc:
             for page_idx in range(len(doc)):
                 page = doc[page_idx]
 
-                page_shapes = self.master_shape_items.get(page_idx, {})
-                for sid, sdata in page_shapes.items():
+                for _sid, sdata in shapes_map.get(page_idx, {}).items():
                     box = sdata["orig_box"]
                     rect = fitz.Rect(box[0], box[1], box[2], box[3])
                     rgb = self.hex_to_rgb(sdata.get("color", "#FFFFFF"))
@@ -817,32 +910,47 @@ class EditorFrame(tk.Frame):
                     else:
                         page.draw_rect(rect, color=rgb, fill=rgb)
 
-                page_images = self.master_image_items.get(page_idx, {})
-                for iid, idata in page_images.items():
+                for _iid, idata in images_map.get(page_idx, {}).items():
                     box = idata["orig_box"]
                     rect = fitz.Rect(box[0], box[1], box[2], box[3])
                     raw_bytes = base64.b64decode(idata["png_bytes"])
                     page.insert_image(rect, stream=raw_bytes)
 
-                page_texts = self.master_text_items.get(page_idx, {})
-                for tid, tdata in page_texts.items():
+                for _tid, tdata in texts_map.get(page_idx, {}).items():
                     pos = tdata["orig_pos"]
                     size = tdata.get("size", 14)
                     rgb = self.hex_to_rgb(tdata.get("color", "#000000"))
                     point = fitz.Point(pos[0], pos[1] + size)
                     page.insert_text(point, tdata["text"], fontsize=size, color=rgb)
 
-            output_bytes = doc.tobytes()
-            doc.close()
+            return doc.tobytes()
 
-            with open(self.current_filepath, "wb") as f:
-                f.write(output_bytes)
+    def _apply_and_save(
+        self,
+        target_path,
+        pdf_bytes,
+        shapes_snapshot,
+        images_snapshot,
+        texts_snapshot,
+        notify_ui=True,
+    ):
+        try:
+            with self._save_lock:
+                output_bytes = self._render_edits_to_bytes(
+                    pdf_bytes,
+                    shapes_snapshot,
+                    images_snapshot,
+                    texts_snapshot,
+                )
+                atomic_write_bytes(target_path, output_bytes)
 
-            self.root.after(0, self._on_save_success)
+            if notify_ui:
+                self.root.after(0, self._on_save_success)
 
         except Exception as e:
             error_msg = str(e)
-            self.root.after(0, self._on_save_failure, error_msg)
+            if notify_ui:
+                self.root.after(0, self._on_save_failure, error_msg)
 
     def _on_save_success(self):
         self.lbl_save_status.config(text="All changes saved", fg="#059669")
@@ -871,40 +979,13 @@ class EditorFrame(tk.Frame):
             return
 
         try:
-            doc = fitz.open("pdf", self.pdf_bytes)
-
-            for page_idx in range(len(doc)):
-                page = doc[page_idx]
-
-                page_shapes = self.master_shape_items.get(page_idx, {})
-                for sid, sdata in page_shapes.items():
-                    box = sdata["orig_box"]
-                    rect = fitz.Rect(box[0], box[1], box[2], box[3])
-                    rgb = self.hex_to_rgb(sdata.get("color", "#FFFFFF"))
-                    stype = sdata.get("shape_type", "rectangle")
-                    if stype == "oval":
-                        page.draw_oval(rect, color=rgb, fill=rgb)
-                    else:
-                        page.draw_rect(rect, color=rgb, fill=rgb)
-
-                page_images = self.master_image_items.get(page_idx, {})
-                for iid, idata in page_images.items():
-                    box = idata["orig_box"]
-                    rect = fitz.Rect(box[0], box[1], box[2], box[3])
-                    raw_bytes = base64.b64decode(idata["png_bytes"])
-                    page.insert_image(rect, stream=raw_bytes)
-
-                page_texts = self.master_text_items.get(page_idx, {})
-                for tid, tdata in page_texts.items():
-                    pos = tdata["orig_pos"]
-                    size = tdata.get("size", 14)
-                    rgb = self.hex_to_rgb(tdata.get("color", "#000000"))
-                    point = fitz.Point(pos[0], pos[1] + size)
-                    page.insert_text(point, tdata["text"], fontsize=size, color=rgb)
-
-            doc.save(save_path)
-            doc.close()
-
+            output_bytes = self._render_edits_to_bytes(
+                bytes(self.pdf_bytes),
+                copy.deepcopy(self.master_shape_items),
+                copy.deepcopy(self.master_image_items),
+                copy.deepcopy(self.master_text_items),
+            )
+            atomic_write_bytes(save_path, output_bytes)
             messagebox.showinfo("Saved", f"File saved successfully to:\n{save_path}")
 
         except Exception as e:

@@ -7,6 +7,7 @@ import sys
 import tkinter as tk
 from tkinter import messagebox
 
+from security_helpers import MAX_PDF_BYTES, validate_local_file_path
 from theme import BG_GRAY
 
 # TCL / TK library setup for Windows / PyInstaller if needed
@@ -86,15 +87,8 @@ class PDFCommanderApp:
         except Exception:
             pass
 
-        try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        except Exception:
-            try:
-                ctypes.windll.user32.SetProcessDPIAware()
-            except Exception:
-                pass
-
         self.root.configure(bg=BG_GRAY)
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.container = tk.Frame(self.root, bg=BG_GRAY)
         self.container.pack(fill=tk.BOTH, expand=True)
@@ -110,10 +104,37 @@ class PDFCommanderApp:
         self._build_frame("home")
 
         if startup_pdf:
-            self.show_frame("viewer", animate=False)
-            self.frames["viewer"].load_specific_pdf(startup_pdf)
+            try:
+                safe_startup = validate_local_file_path(
+                    startup_pdf,
+                    allowed_extensions={".pdf"},
+                    max_bytes=MAX_PDF_BYTES,
+                )
+            except Exception as e:
+                messagebox.showerror("Invalid PDF Argument", f"Could not open startup PDF:\n\n{e}")
+                self.show_frame("home", animate=False)
+            else:
+                self.show_frame("viewer", animate=False)
+                if not self.frames["viewer"].load_specific_pdf(safe_startup):
+                    self.show_frame("home", animate=False)
         else:
             self.show_frame("home", animate=False)
+
+    def _on_close(self):
+        editor = self.frames.get("editor")
+        if editor is not None and hasattr(editor, "flush_pending_saves"):
+            try:
+                editor.flush_pending_saves()
+            except Exception:
+                pass
+        for frame in self.frames.values():
+            doc = getattr(frame, "pdf_doc", None)
+            if doc is not None:
+                try:
+                    doc.close()
+                except Exception:
+                    pass
+        self.root.destroy()
 
     def _build_frame(self, name):
         if name not in self.frames:

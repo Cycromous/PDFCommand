@@ -1,11 +1,54 @@
 import os
-import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
 import fitz  # PyMuPDF
 
+from security_helpers import (
+    MAX_PDF_BYTES,
+    atomic_write_bytes,
+    validate_local_file_path,
+)
 from theme import BG_GRAY, TEXT_COLOR
+
+
+def parse_page_range(range_str, page_count):
+    """Parse a 1-based page range string into sorted 0-based page indices.
+
+    Validates bounds before range expansion to prevent memory exhaustion.
+    """
+    if page_count <= 0:
+        raise ValueError("Loaded PDF has no pages.")
+
+    cleaned = range_str.replace(" ", "")
+    if not cleaned:
+        raise ValueError("Page range cannot be empty.")
+
+    pages_to_keep = set()
+    for part in cleaned.split(","):
+        if not part:
+            raise ValueError(f"Invalid range format: '{range_str}'")
+        if "-" in part:
+            sub = part.split("-")
+            if len(sub) != 2:
+                raise ValueError(f"Invalid range format: '{part}'")
+            start, end = int(sub[0]), int(sub[1])
+            if start > end:
+                raise ValueError(f"Invalid range '{part}': start page is after end page.")
+            if start < 1 or end > page_count:
+                raise IndexError(
+                    f"Page out of bounds! Range '{part}' exceeds {page_count} pages."
+                )
+            pages_to_keep.update(range(start - 1, end))
+        else:
+            page_num = int(part)
+            if page_num < 1 or page_num > page_count:
+                raise IndexError(
+                    f"Page out of bounds! Page {page_num} does not exist in a {page_count}-page PDF."
+                )
+            pages_to_keep.add(page_num - 1)
+
+    return sorted(pages_to_keep)
 
 
 class SplitterFrame(tk.Frame):
@@ -22,8 +65,6 @@ class SplitterFrame(tk.Frame):
     def go_to(self, view_name):
         self.controller.show_frame(view_name)
 
-    def go_to(self, view_name):
-        self.controller.show_frame(view_name)
     def setup_gui(self):
         # Sidebar
         sidebar = tk.Frame(self, bg="#1E293B", width=230)
@@ -108,13 +149,34 @@ class SplitterFrame(tk.Frame):
 
     def load_pdf(self):
         path = filedialog.askopenfilename(filetypes=[("PDF Files", "*.pdf")])
-        if path:
-            self.pdf_path = path
-            doc = fitz.open(path)
-            self.page_count = len(doc)
-            self.info_label.config(text=f"Loaded: {os.path.basename(path)}\n({self.page_count} Pages)")
+        if not path:
+            return
+        try:
+            safe_path = validate_local_file_path(
+                path,
+                allowed_extensions={".pdf"},
+                max_bytes=MAX_PDF_BYTES,
+            )
+            with fitz.open(safe_path) as doc:
+                if doc.needs_pass:
+                    messagebox.showerror(
+                        "Encrypted PDF",
+                        "This PDF is password-protected and cannot be split directly.",
+                    )
+                    return
+                count = len(doc)
+                if count == 0:
+                    messagebox.showerror("Empty PDF", "This PDF has no pages.")
+                    return
+
+            self.pdf_path = safe_path
+            self.page_count = count
+            self.info_label.config(
+                text=f"Loaded: {os.path.basename(safe_path)}\n({self.page_count} Pages)"
+            )
             self.range_frame.pack(pady=20)
-            doc.close()
+        except Exception as e:
+            messagebox.showerror("Load Error", f"Could not load PDF:\n\n{e}")
 
     def split_pdf(self):
         if not self.pdf_path:
@@ -125,39 +187,18 @@ class SplitterFrame(tk.Frame):
             return
 
         try:
-            pages_to_keep = []
-            parts = range_str.split(",")
-            for part in parts:
-                if "-" in part:
-                    sub = part.split("-")
-                    if len(sub) != 2:
-                        raise ValueError(f"Invalid range format: '{part}'")
-                    start, end = int(sub[0]), int(sub[1])
-                    if start > end:
-                        raise ValueError(f"Invalid range '{part}': start page is after end page.")
-                    pages_to_keep.extend(range(start - 1, end))
-                else:
-                    pages_to_keep.append(int(part) - 1)
-
-            pages_to_keep = sorted(set(pages_to_keep))
-
-            if any(p < 0 or p >= self.page_count for p in pages_to_keep):
-                messagebox.showerror(
-                    "Error",
-                    f"Page out of bounds!\n\nYou entered a page number that doesn't exist. "
-                    f"This PDF only has {self.page_count} pages."
-                )
-                return
+            pages_to_keep = parse_page_range(range_str, self.page_count)
 
             save_path = filedialog.asksaveasfilename(defaultextension=".pdf", filetypes=[("PDF", "*.pdf")])
             if save_path:
-                src = fitz.open(self.pdf_path)
-                src.select(pages_to_keep)
-                src.save(save_path)
-                src.close()
-
+                with fitz.open(self.pdf_path) as src:
+                    src.select(pages_to_keep)
+                    output_bytes = src.tobytes()
+                atomic_write_bytes(save_path, output_bytes)
                 messagebox.showinfo("Success", "PDF Split Successfully!")
 
+        except IndexError as e:
+            messagebox.showerror("Error", str(e))
         except ValueError as e:
             messagebox.showerror(
                 "Error",

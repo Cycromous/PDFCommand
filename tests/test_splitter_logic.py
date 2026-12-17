@@ -1,32 +1,11 @@
+import os
+import sys
+
 import pytest
 
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "PDFCommand")))
 
-def parse_page_range(range_str: str, page_count: int):
-    """Replicates the range parsing logic from PDFSplitter."""
-    cleaned = range_str.replace(" ", "")
-    if not cleaned:
-        raise ValueError("Range string is empty")
-
-    pages_to_keep = []
-    parts = cleaned.split(",")
-    for part in parts:
-        if "-" in part:
-            sub = part.split("-")
-            if len(sub) != 2:
-                raise ValueError(f"Invalid range format: '{part}'")
-            start, end = int(sub[0]), int(sub[1])
-            if start > end:
-                raise ValueError(f"Invalid range '{part}': start page is after end page.")
-            pages_to_keep.extend(range(start - 1, end))
-        else:
-            pages_to_keep.append(int(part) - 1)
-
-    pages_to_keep = sorted(set(pages_to_keep))
-
-    if any(p < 0 or p >= page_count for p in pages_to_keep):
-        raise IndexError(f"Page number out of bounds for document with {page_count} pages.")
-
-    return pages_to_keep
+from PDFSplitter import parse_page_range
 
 
 def test_parse_single_page():
