@@ -5,9 +5,10 @@ __pycache__/
 
 # PyInstaller build and distribution directories
 build/
-dist/
+/dist/
 PDFCommand/build/
-PDFCommand/dist/
+PDFCommand/dist/*
+!PDFCommand/dist/PDFCommander.exe
 
 # Inno Setup output
 Output/
