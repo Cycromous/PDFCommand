@@ -5,6 +5,11 @@ from tkinter import filedialog, messagebox
 
 import fitz  # PyMuPDF
 
+from security_helpers import (
+    MAX_PDF_BYTES,
+    compute_safe_render_scale,
+    validate_local_file_path,
+)
 from theme import BG_GRAY, MINT_GREEN, WHITE, TEXT_COLOR
 from ui_helpers import create_rounded_button
 
@@ -108,11 +113,40 @@ class ViewerFrame(tk.Frame):
             self.load_specific_pdf(path)
 
     def load_specific_pdf(self, path):
-        self.pdf_path = path
-        self.pdf_doc = fitz.open(path)
+        try:
+            safe_path = validate_local_file_path(
+                path,
+                allowed_extensions={".pdf"},
+                max_bytes=MAX_PDF_BYTES,
+            )
+            new_doc = fitz.open(safe_path)
+            if new_doc.needs_pass:
+                new_doc.close()
+                messagebox.showerror(
+                    "Encrypted PDF",
+                    "This PDF is password-protected and cannot be opened.",
+                )
+                return False
+            if len(new_doc) == 0:
+                new_doc.close()
+                messagebox.showerror("Empty PDF", "This PDF has no pages to display.")
+                return False
+        except Exception as e:
+            messagebox.showerror("Open PDF Error", f"Could not open PDF:\n\n{e}")
+            return False
+
+        if self.pdf_doc is not None:
+            try:
+                self.pdf_doc.close()
+            except Exception:
+                pass
+
+        self.pdf_path = safe_path
+        self.pdf_doc = new_doc
         self.total_pages = len(self.pdf_doc)
         self.current_page_num = 0
         self.render_page()
+        return True
 
     def prev_page(self):
         if self.current_page_num > 0:
@@ -156,7 +190,11 @@ class ViewerFrame(tk.Frame):
         if canvas_height <= 1:
             canvas_height = self.root.winfo_screenheight() - 150
 
-        scale = (canvas_height * 0.98) / page.rect.height
+        scale = compute_safe_render_scale(
+            page.rect.width,
+            page.rect.height,
+            canvas_height * 0.98,
+        )
         mat = fitz.Matrix(scale, scale)
         pix = page.get_pixmap(matrix=mat)
 

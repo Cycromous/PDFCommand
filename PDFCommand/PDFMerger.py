@@ -5,6 +5,12 @@ from tkinter import filedialog, messagebox
 
 import fitz  # PyMuPDF
 
+from security_helpers import (
+    MAX_PDF_BYTES,
+    atomic_write_bytes,
+    compute_safe_render_scale,
+    validate_local_file_path,
+)
 from theme import BG_GRAY, TEXT_COLOR, MINT_GREEN, WHITE
 
 
@@ -181,25 +187,35 @@ class MergerFrame(tk.Frame):
         filepaths = filedialog.askopenfilenames(filetypes=[("PDF Files", "*.pdf")])
         for path in filepaths:
             try:
-                doc = fitz.open(path)
-                page_count = len(doc)
+                safe_path = validate_local_file_path(
+                    path,
+                    allowed_extensions={".pdf"},
+                    max_bytes=MAX_PDF_BYTES,
+                )
+                with fitz.open(safe_path) as doc:
+                    if doc.needs_pass:
+                        raise ValueError("PDF is password-protected.")
+                    page_count = len(doc)
+                    if page_count == 0:
+                        raise ValueError("PDF has no pages.")
 
-                page = doc[0]
-                scale = 100.0 / page.rect.height
-                mat = fitz.Matrix(scale, scale)
-                pix = page.get_pixmap(matrix=mat)
-
-                tk_img = tk.PhotoImage(data=pix.tobytes("ppm"))
-                doc.close()
+                    page = doc[0]
+                    scale = compute_safe_render_scale(page.rect.width, page.rect.height, 100.0)
+                    mat = fitz.Matrix(scale, scale)
+                    pix = page.get_pixmap(matrix=mat)
+                    tk_img = tk.PhotoImage(data=pix.tobytes("ppm"))
 
                 self.pdf_data.append({
-                    "path": path,
-                    "name": os.path.basename(path),
+                    "path": safe_path,
+                    "name": os.path.basename(safe_path),
                     "pages": page_count,
                     "thumb": tk_img,
                 })
-            except Exception:
-                messagebox.showerror("Error", f"Could not load thumbnail for {os.path.basename(path)}")
+            except Exception as e:
+                messagebox.showerror(
+                    "Error",
+                    f"Could not load {os.path.basename(path)}:\n\n{e}",
+                )
 
         if len(self.pdf_data) > 0 and self.selected_idx is None:
             self.selected_idx = 0
@@ -300,16 +316,14 @@ class MergerFrame(tk.Frame):
             return
 
         try:
-            merged_doc = fitz.open()
+            with fitz.open() as merged_doc:
+                for item in self.pdf_data:
+                    with fitz.open(item["path"]) as doc_to_insert:
+                        merged_doc.insert_pdf(doc_to_insert)
 
-            for item in self.pdf_data:
-                doc_to_insert = fitz.open(item["path"])
-                merged_doc.insert_pdf(doc_to_insert)
-                doc_to_insert.close()
+                output_bytes = merged_doc.tobytes()
 
-            merged_doc.save(save_path)
-            merged_doc.close()
-
+            atomic_write_bytes(save_path, output_bytes)
             messagebox.showinfo("Success", "PDFs merged successfully!")
 
         except Exception as e:
